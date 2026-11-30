@@ -78,6 +78,76 @@ services:
       timeout: 3s
       retries: 5
 
+  api-service:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: cs2-api-service
+    restart: always
+    depends_on:
+      postgres:
+        condition: service_healthy
+      nginx:
+        condition: service_healthy
+    environment:
+      MLFLOW_TRACKING_URI: http://mlflow-server:5000
+      MODEL_SERVING_URL: http://nginx:80/invocations
+      DB_HOST: postgres
+      DB_PORT: "5432"
+      DB_NAME: mlops_db
+      DB_USER: mlops_user
+      DB_PASSWORD: mlops_password
+      PORT: "5000"
+    ports:
+      - "5000:5000"
+    networks:
+      - mlops-net
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:5000/health')"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 15s
+
+  prometheus:
+    image: prom/prometheus:latest
+    container_name: cs2-prometheus
+    restart: always
+    depends_on:
+      api-service:
+        condition: service_healthy
+    ports:
+      - "9090:9090"
+    volumes:
+      - ./monitoring/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./monitoring/prometheus/alert_rules.yml:/etc/prometheus/alert_rules.yml:ro
+      - prometheus_data:/prometheus
+    command:
+      - "--config.file=/etc/prometheus/prometheus.yml"
+      - "--storage.tsdb.path=/prometheus"
+    networks:
+      - mlops-net
+
+  grafana:
+    image: grafana/grafana:latest
+    container_name: cs2-grafana
+    restart: always
+    depends_on:
+      prometheus:
+        condition: service_started
+    environment:
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD: admin
+      GF_USERS_ALLOW_SIGN_UP: "false"
+    ports:
+      - "3000:3000"
+    volumes:
+      - ./monitoring/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./monitoring/grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - grafana_data:/var/lib/grafana
+    networks:
+      - mlops-net
+
 networks:
   mlops-net:
     driver: bridge
@@ -86,4 +156,8 @@ volumes:
   pg_data:
     driver: local
   mlflow_data:
+    driver: local
+  prometheus_data:
+    driver: local
+  grafana_data:
     driver: local

@@ -1,0 +1,38 @@
+groups:
+  - name: cs2_mlops_alerts
+    rules:
+      - alert: HighPredictionErrorRate
+        expr: (sum(rate(cs2_prediction_errors_total[5m])) / clamp_min(sum(rate(cs2_api_requests_total{endpoint="/predict"}[5m])), 1e-6)) > 0.05
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Prediction error rate exceeds 5%"
+          description: "CS2 API prediction error rate has been above 5% for 1 minute."
+
+      - alert: HighInferenceLatencyP95
+        expr: histogram_quantile(0.95, sum(rate(cs2_inference_latency_seconds_bucket[5m])) by (le)) > 2.0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Inference p95 latency exceeds 2 seconds"
+          description: "CS2 API p95 inference latency has exceeded 2.0 seconds for 1 minute."
+
+      - alert: InputDataDriftDetected
+        expr: cs2_data_drift_overall_alert == 1
+        for: 30s
+        labels:
+          severity: warning
+        annotations:
+          summary: "Input feature data drift detected"
+          description: "One or more monitored input features exceeded the Z-score drift threshold (>= 2.0)."
+
+      - alert: MinorFeatureShiftObserved
+        expr: max(cs2_input_feature_drift_zscore) >= 1.5
+        for: 1m
+        labels:
+          severity: info
+        annotations:
+          summary: "Minor input feature shift observed"
+          description: "At least one input feature Z-score reached >= 1.5 relative to training baseline."
