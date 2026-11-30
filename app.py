@@ -118,7 +118,6 @@ drift_monitor = FeatureDriftMonitor(baseline_path=BASELINE_DATA_PATH)
 
 
 def sync_drift_gauges() -> None:
-    """Synchronize Prometheus drift gauges with the current FeatureDriftMonitor state."""
     report = drift_monitor.get_report()
     for feat, stats in report["features"].items():
         FEATURE_BASELINE_MEAN.labels(feature=feat).set(stats["baseline_mean"])
@@ -207,7 +206,6 @@ def check_db_status():
 def _extract_monitored_rows(
     payload: dict, expected_len: int
 ) -> Tuple[np.ndarray, List[Dict[str, float]], dict]:
-    """Parse either LK-09 'features' or LK-10 'dataframe_split' payloads."""
     if "dataframe_split" in payload:
         split_obj = payload["dataframe_split"]
         if not isinstance(split_obj, dict) or "data" not in split_obj:
@@ -274,7 +272,6 @@ def _extract_monitored_rows(
 
 
 def _run_inference(features_arr: np.ndarray, mlflow_payload: dict) -> Tuple[List[float], str]:
-    """Run prediction via optional MODEL_SERVING_URL upstream or local model.pkl fallback."""
     if MODEL_SERVING_URL:
         try:
             resp = requests.post(MODEL_SERVING_URL, json=mlflow_payload, timeout=10)
@@ -298,7 +295,6 @@ def _run_inference(features_arr: np.ndarray, mlflow_payload: dict) -> Tuple[List
 
 @app.after_request
 def record_request_metrics(response):
-    """Record request counters for monitored API endpoints."""
     endpoint = request.path
     if endpoint != "/metrics":
         REQUEST_COUNTER.labels(
@@ -336,19 +332,16 @@ def health():
 
 @app.route("/metrics", methods=["GET"])
 def metrics():
-    """Expose Prometheus metrics in OpenMetrics/text exposition format."""
     return Response(generate_latest(), mimetype=CONTENT_TYPE_LATEST)
 
 
 @app.route("/drift", methods=["GET"])
 def get_drift_status():
-    """Return current sliding-window input feature statistics and drift status."""
     return jsonify(drift_monitor.get_report()), 200
 
 
 @app.route("/drift/reset", methods=["POST"])
 def reset_drift_status():
-    """Reset the drift monitor sliding window for clean testing."""
     drift_monitor.reset()
     PREDICTION_PRICE_LAST.set(0.0)
     PREDICTION_PRICE_MEAN.set(0.0)

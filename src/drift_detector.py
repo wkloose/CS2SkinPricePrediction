@@ -26,8 +26,6 @@ FALLBACK_BASELINE_STATS: Dict[str, Dict[str, float]] = {
 
 
 class FeatureDriftMonitor:
-    """Thread-safe sliding-window monitor for input feature summary statistics and drift."""
-
     def __init__(
         self,
         baseline_path: str = "data/processed/cs2_market_features.csv",
@@ -107,7 +105,6 @@ class FeatureDriftMonitor:
         }
 
     def record_sample(self, feature_values: Dict[str, float]) -> Dict[str, Dict[str, object]]:
-        """Record one observation of monitored input features and return updated metrics."""
         with self._lock:
             for feat in self.features:
                 if feat in feature_values and feature_values[feat] is not None:
@@ -120,7 +117,6 @@ class FeatureDriftMonitor:
             return {feat: self._compute_feature_metrics(feat) for feat in self.features}
 
     def record_predictions(self, predictions: List[float]) -> Optional[float]:
-        """Record predicted prices and return the updated rolling mean prediction."""
         with self._lock:
             for pred in predictions:
                 try:
@@ -134,7 +130,6 @@ class FeatureDriftMonitor:
             return float(np.mean(self._prediction_window))
 
     def get_report(self) -> Dict[str, object]:
-        """Return a JSON-serializable summary of current drift status across all features."""
         with self._lock:
             feature_report = {feat: self._compute_feature_metrics(feat) for feat in self.features}
             drifted_features = [
@@ -155,7 +150,6 @@ class FeatureDriftMonitor:
             }
 
     def reset(self) -> None:
-        """Clear all sliding windows for repeatable tests or demonstrations."""
         with self._lock:
             for feat in self.features:
                 self._windows[feat].clear()
