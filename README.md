@@ -292,3 +292,69 @@ python3 scripts/stress_test.py --requests 150 --concurrency 12 --label "3-Replic
 | **Latensi p50 (Median)** | 960.89 ms | **650.62 ms** | Mayoritas request **32,3% lebih cepat** |
 | **Latensi p95 / p99** | 1167.06 / 1204.11 ms | 1585.37 / 1729.16 ms | *Tail latency* lebih tinggi akibat kontensi CPU pada host Codespace 2 vCPU saat 3 model berjalan paralel |
 | **Distribusi Beban** | 100.0% (1 replika) | **33.3% / 33.3% / 33.3%** (`50 / 50 / 50`) | Trafik terdistribusi merata dan menghilangkan *single point of failure* |
+---
+
+## Observability, Monitoring Dashboard & Deteksi Drift (Prometheus + Grafana)
+
+Pada tahap *Observability*, stack Docker Compose dilengkapi layanan pemantauan berbasis **Prometheus** dan **Grafana** untuk mencegah *silent failure* dan mendeteksi penurunan kualitas data (*data drift*) maupun pergeseran distribusi prediksi (*prediction drift*) secara *real-time*.
+
+### 1. Arsitektur Stack Observability
+
+| Layanan | Image / Kontainer | Port Host | Port Internal | Fungsi Utama |
+| :--- | :--- | :---: | :---: | :--- |
+| `api-service` | `Dockerfile` (`cs2-api-service`) | 5000 | 5000 | Gateway API terinstrumentasi `prometheus_client` (`/metrics`, `/drift`, `/predict`) yang meneruskan inferensi ke Nginx (`http://nginx:80/invocations`). |
+| `prometheus` | `prom/prometheus:latest` (`cs2-prometheus`) | 9090 | 9090 | Time-series database yang melakukan *scraping* `/metrics` setiap `5s` dan mengevaluasi aturan alert (`alert_rules.yml`). |
+| `grafana` | `grafana/grafana:latest` (`cs2-grafana`) | 3000 | 3000 | Dashboard visualisasi metrik operasional, distribusi prediksi, dan indikator deteksi drift (*auto-provisioned* dengan 12 panel). |
+
+### 2. Cara Menjalankan Stack Monitoring & Simulasi
+1. **Menyalakan seluruh layanan (API, MLflow, 3 replika Serving, Nginx, Prometheus, Grafana):**
+   ```bash
+   docker compose up -d --build
+   ```
+2. **Memeriksa status seluruh kontainer:**
+   ```bash
+   docker compose ps
+   ```
+3. **Menjalankan simulasi traffic normal dan pergeseran fitur (data drift):**
+   ```bash
+   python3 scripts/simulate_monitoring.py
+   ```
+4. **Mengakses antarmuka dan endpoint monitoring:**
+   * **API Metrics (OpenMetrics):** `http://localhost:5000/metrics`
+   * **Laporan Drift JSON:** `http://localhost:5000/drift`
+   * **Prometheus UI (Targets & Alerts):** `http://localhost:9090`
+   * **Grafana Dashboard:** `http://localhost:3000` (login default: `admin` / `admin` → Dashboard **CS2 Skin Price Prediction - MLOps Observability**)
+
+### 3. Makna Setiap Metrik yang Dipantau
+
+| Kategori | Nama Metrik Prometheus | Tipe | Makna & Fungsi Pemantauan |
+| :--- | :--- | :---: | :--- |
+| **Operasional** | `cs2_api_requests_total` | Counter | Jumlah total request HTTP per `endpoint`, `method`, dan `status` (menghitung *throughput* RPS). |
+| **Operasional** | `cs2_prediction_errors_total` | Counter | Jumlah kegagalan inferensi berdasarkan `error_type` (`invalid_json`, `validation_error`, `inference_error`). |
+| **Operasional** | `cs2_inference_latency_seconds` | Histogram | Distribusi waktu eksekusi inferensi untuk menghitung persentil latensi **p50**, **p95**, dan **p99**. |
+| **Distribusi Prediksi** | `cs2_prediction_price_idr` | Histogram | Sebaran harga prediksi skin CS2 dalam satuan IDR (`50rb` hingga `>10jt IDR`) untuk mendeteksi *prediction drift*. |
+| **Distribusi Prediksi** | `cs2_prediction_price_last_idr` & `cs2_prediction_price_mean_idr` | Gauge | Harga prediksi terbaru dan rata-rata bergerak (*rolling mean*) prediksi pada *sliding window*. |
+| **Deteksi Drift** | `cs2_input_feature_baseline_mean` & `cs2_input_feature_current_mean` | Gauge | Perbandingan rata-rata fitur data latih (*baseline*) terhadap rata-rata *sliding window* (`100` sampel terakhir) untuk 6 fitur numerik (`day_of_week`, `volume_clean`, `price_delta`, `volume_delta`, `price_ma_3d`, `price_ma_7d`). |
+| **Deteksi Drift** | `cs2_input_feature_drift_zscore` & `cs2_input_feature_mean_shift_ratio` | Gauge | Besar penyimpangan Z-Score dan rasio pergeseran rata-rata tiap fitur terhadap baseline data training. |
+| **Deteksi Drift** | `cs2_data_drift_detected` & `cs2_data_drift_overall_alert` | Gauge | Indikator biner (`0` = normal, `1` = drift terdeteksi) per fitur maupun agregat keseluruhan. |
+
+### 4. Justifikasi Nilai Threshold Alert (`monitoring/prometheus/alert_rules.yml`)
+
+Untuk menghindari *alert fatigue* akibat fluktuasi sesaat, seluruh aturan alert menerapkan pemisahan tingkat keparahan (*severity*) dan durasi evaluasi (*debouncing* `for`):
+
+| Nama Alert | Severity | Kondisi / Threshold | Durasi (`for`) | Justifikasi Teknis |
+| :--- | :---: | :--- | :---: | :--- |
+| `HighPredictionErrorRate` | **CRITICAL** | Rasio error `/predict` `> 5%` | `1m` | Error di atas 5% menandakan gangguan skema payload atau konektivitas upstream `model-serving`; jeda `1m` menyaring kegagalan request tunggal pengguna. |
+| `HighInferenceLatencyP95` | **CRITICAL** | `p95` latensi `> 2.0 detik` | `1m` | Target awal sistem adalah `< 500 ms` pada beban normal; ambang `2.0 s` untuk `p95` memberi ruang *tail spike* pada host 2 vCPU sambil menangkap degradasi layanan nyata. |
+| `InputDataDriftDetected` | **WARNING** | `cs2_data_drift_overall_alert == 1` (`Z-Score >= 2.0`, minimal `5` sampel) | `30s` | Pergeseran `>= 2` standar deviasi menandakan distribusi pasar menyimpang signifikan (~95% batas normal) dan menjadi sinyal awal perlunya evaluasi ulang model. |
+| `MinorFeatureShiftObserved` | **INFO** | `max(Z-Score) >= 1.5` | `1m` | Peringatan dini (*early warning*) untuk ditinjau berkala tanpa mengganggu tim operasional sebelum mencapai batas *WARNING*. |
+
+### 5. Interpretasi Hasil Deteksi Drift & Ringkasan Simulasi
+Pengujian dua fase menggunakan `scripts/simulate_monitoring.py` menunjukkan sistem observabilitas dapat membedakan traffic normal dari kondisi *data drift*:
+
+| Metrik Pengamatan | Phase 1 (Normal Traffic) | Phase 2 (Drift Simulation) | Interpretasi |
+| :--- | :---: | :---: | :--- |
+| **Sukses / Error Request** | `35 / 2` | `30 / 0` | Error request uji tercatat akurat di `cs2_prediction_errors_total` |
+| **Latensi p50 / p95** | `135.10 ms` / `348.65 ms` | `162.01 ms` / `248.02 ms` | Latensi inferensi stabil di bawah ambang batas kritis (`2000 ms`) |
+| **Mean Harga Prediksi (IDR)** | `519,902.90 IDR` | `2,146,810.71 IDR` | Pergeseran fitur input langsung memicu lonjakan rata-rata prediksi (*prediction shift*) |
+| **Status Drift (`Z-Score >= 2.0`)** | `False` (`[]`) | `True` (`['volume_clean', 'price_ma_3d', 'price_ma_7d']`) | `volume_clean` (Z=`5.1499`), `price_ma_7d` (Z=`3.3045`), dan `price_ma_3d` (Z=`2.9781`) memicu alert `InputDataDriftDetected` (`firing`) |
